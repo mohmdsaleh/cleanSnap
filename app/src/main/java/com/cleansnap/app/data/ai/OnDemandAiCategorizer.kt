@@ -171,7 +171,7 @@ class OnDemandAiCategorizer(
 
             // Quick OCR check for receipts, notes, screenshots, printed pages
             val recognizedText = runCatching { textRecognizer.process(inputImage).await() }.getOrNull()
-            val textLength = recognizedText?.text?.replace("\s+".toRegex(), "")?.length ?: 0
+            val textLength = recognizedText?.text?.replace("\\s+".toRegex(), "")?.length ?: 0
             if (textLength >= 25) {
                 return SmartCategory.DOCUMENTS to 0.88f
             }
