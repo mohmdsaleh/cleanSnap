@@ -36,7 +36,7 @@ data class AiScanProgress(
  *
  * Uses downscaled 320x320 thumbnails and bounded parallel coroutines (4 workers)
  * so scanning 1,000 photos typically finishes in ~25-60 seconds on modern phones,
- * with results cached in Room DB for instant repeat access.
+ * with results persisted permanently in Room DB.
  */
 class OnDemandAiCategorizer(
     private val context: Context,
@@ -71,7 +71,6 @@ class OnDemandAiCategorizer(
             return@withContext emptyMap()
         }
 
-        // Load cached results first to avoid re-scanning unchanged photos
         val cached = mutableMapOf<Long, MediaCategoryEntity>()
         photos.chunked(500).forEach { chunk ->
             categoryDao.getByIds(chunk.map { it.id }).forEach { entity ->
@@ -108,16 +107,16 @@ class OnDemandAiCategorizer(
                             mediaId = item.id,
                             categoryName = category.name,
                             confidence = confidence,
-                            dateModifiedSeconds = item.dateModifiedSeconds
+                            dateModifiedSeconds = item.dateModifiedSeconds,
+                            bucketId = item.bucketId
                         )
                         synchronized(bufferLock) {
                             results[item.id] = category
                             batchBuffer.add(entity)
                         }
 
-                        // Flush to Room periodically in batches of 25
                         val toFlush = synchronized(bufferLock) {
-                            if (batchBuffer.size >= 25) {
+                            if (batchBuffer.size >= 15) {
                                 batchBuffer.toList().also { batchBuffer.clear() }
                             } else {
                                 emptyList()
@@ -134,7 +133,6 @@ class OnDemandAiCategorizer(
             }.awaitAll()
         }
 
-        // Flush remaining items
         if (batchBuffer.isNotEmpty()) {
             categoryDao.upsertAll(batchBuffer)
         }
@@ -151,32 +149,25 @@ class OnDemandAiCategorizer(
         return try {
             val inputImage = InputImage.fromBitmap(bitmap, 0)
 
-            // 1. Check for faces first (high accuracy for People & Faces)
             val faces = runCatching { faceDetector.process(inputImage).await() }.getOrDefault(emptyList())
             if (faces.isNotEmpty()) {
                 return SmartCategory.PEOPLE to 0.95f
             }
 
-            // 2. Run general Image Labeling
             val labels = runCatching { imageLabeler.process(inputImage).await() }.getOrDefault(emptyList())
             val labelNames = labels.map { it.text.lowercase() to it.confidence }
 
-            // Check explicit document/text labels or run OCR when text-like
-            val hasDocumentLabel = labelNames.any { (name, _) ->
-                name in DOCUMENT_KEYWORDS
-            }
+            val hasDocumentLabel = labelNames.any { (name, _) -> name in DOCUMENT_KEYWORDS }
             if (hasDocumentLabel) {
                 return SmartCategory.DOCUMENTS to 0.90f
             }
 
-            // Quick OCR check for receipts, notes, screenshots, printed pages
             val recognizedText = runCatching { textRecognizer.process(inputImage).await() }.getOrNull()
             val textLength = recognizedText?.text?.replace("\\s+".toRegex(), "")?.length ?: 0
             if (textLength >= 25) {
                 return SmartCategory.DOCUMENTS to 0.88f
             }
 
-            // 3. Map ML Kit labels to SmartCategory
             for ((name, conf) in labelNames) {
                 when {
                     name in PEOPLE_KEYWORDS -> return SmartCategory.PEOPLE to conf

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,13 +62,6 @@ import com.cleansnap.app.ui.viewmodel.FilterState
 import com.cleansnap.app.util.FormatUtils
 import kotlin.math.roundToInt
 
-/**
- * Mode 2: Customizable Grid View & Drag-to-Select
- * - Dynamic column slider (2-6) + Pinch-to-Zoom gesture
- * - Quick-Tap to Mark for Deletion mode
- * - Drag-to-Select: long-press and drag continuously across thumbnails to mark batches
- * - Batch actions: Move to System Trash, On-Demand AI Categorize Selected, Zip & Share
- */
 @Composable
 fun GridGalleryScreen(
     items: List<MediaItem>,
@@ -76,11 +73,12 @@ fun GridGalleryScreen(
     onToggleQuickTapMarkMode: () -> Unit,
     onToggleSelect: (Long) -> Unit,
     onSetItemSelected: (Long, Boolean) -> Unit,
+    onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onTrashSelected: () -> Unit,
     onAiCategorizeSelected: () -> Unit,
     onZipAndShareSelected: () -> Unit,
-    onOpenInQuickReview: () -> Unit,
+    onOpenItemInQuickReview: (Long) -> Unit,
     onSortChange: (SortOption) -> Unit,
     onMinSizeChange: (MinSizeFilter) -> Unit,
     onMediaTypeChange: (MediaTypeFilter) -> Unit,
@@ -103,7 +101,6 @@ fun GridGalleryScreen(
             onClearCategory = onClearCategory
         )
 
-        // Grid customization & Quick-Tap toggle controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -114,7 +111,9 @@ fun GridGalleryScreen(
             FilterChip(
                 selected = isQuickTapMarkMode,
                 onClick = onToggleQuickTapMarkMode,
-                label = { Text("Quick-Tap Mark") },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.height(32.dp),
+                label = { Text("Quick Mark", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp)) }
             )
             Text(
@@ -131,29 +130,45 @@ fun GridGalleryScreen(
             )
         }
 
-        // Batch Selection Action Bar
         if (selectedIds.isNotEmpty()) {
             Surface(
                 tonalElevation = 4.dp,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${selectedIds.size} selected (${FormatUtils.formatFileSize(selectedSizeBytes)})",
-                            style = MaterialTheme.typography.titleMedium
+                            text = "${selectedIds.size} • ${FormatUtils.formatFileSize(selectedSizeBytes)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onClearSelection) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear selection")
+                        TextButton(
+                            onClick = {
+                                val firstId = items.firstOrNull { it.id in selectedIds }?.id
+                                if (firstId != null) onOpenItemInQuickReview(firstId)
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Swipe, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Review", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                        IconButton(onClick = onSelectAll, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.SelectAll, contentDescription = "Select all", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onClearSelection, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -161,35 +176,47 @@ fun GridGalleryScreen(
                         Button(
                             onClick = onTrashSelected,
                             colors = ButtonDefaults.buttonColors(containerColor = DeleteRed),
-                            modifier = Modifier.weight(1f)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
                         ) {
-                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Trash")
+                            Text("Trash", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onAiCategorizeSelected,
-                            modifier = Modifier.weight(1f)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("AI Split")
+                            Text("AI Split", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onZipAndShareSelected,
-                            modifier = Modifier.weight(1f)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
                         ) {
-                            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Zip")
+                            Text("Zip", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
         } else {
             Text(
-                text = "Tip: Long-press and drag across thumbnails to batch-select, or pinch to resize grid.",
-                style = MaterialTheme.typography.labelMedium,
+                text = "Tap to start Review • Long-press & drag to select",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
             )
@@ -213,7 +240,6 @@ fun GridGalleryScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    // Pinch-to-zoom column adjustment
                     .pointerInput(columns) {
                         var zoomAccumulator = 1f
                         detectTransformGestures { _, _, zoom, _ ->
@@ -231,12 +257,11 @@ fun GridGalleryScreen(
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier
                         .fillMaxSize()
-                        // Continuous Drag-to-Select across grid items
                         .pointerInput(items, selectedIds) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { startOffset ->
@@ -266,11 +291,12 @@ fun GridGalleryScreen(
                             item = item,
                             isSelected = isSelected,
                             isQuickMarkMode = isQuickTapMarkMode,
+                            targetPx = if (columns <= 2) 1080 else if (columns <= 4) 720 else 480,
                             modifier = Modifier.clickable {
                                 if (isQuickTapMarkMode || selectedIds.isNotEmpty()) {
                                     onToggleSelect(item.id)
                                 } else {
-                                    onOpenInQuickReview()
+                                    onOpenItemInQuickReview(item.id)
                                 }
                             }
                         )

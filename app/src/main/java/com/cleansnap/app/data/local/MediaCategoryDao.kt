@@ -12,6 +12,9 @@ interface MediaCategoryDao {
     @Query("SELECT * FROM media_categories")
     fun observeAll(): Flow<List<MediaCategoryEntity>>
 
+    @Query("SELECT * FROM media_categories")
+    suspend fun getAll(): List<MediaCategoryEntity>
+
     @Query("SELECT * FROM media_categories WHERE mediaId IN (:ids)")
     suspend fun getByIds(ids: List<Long>): List<MediaCategoryEntity>
 

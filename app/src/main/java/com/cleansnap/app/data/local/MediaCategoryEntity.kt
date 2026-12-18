@@ -9,5 +9,6 @@ data class MediaCategoryEntity(
     val categoryName: String,
     val confidence: Float,
     val dateModifiedSeconds: Long,
+    val bucketId: Long = -1L,
     val analyzedAtMillis: Long = System.currentTimeMillis()
 )

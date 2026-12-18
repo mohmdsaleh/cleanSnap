@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.cleansnap.app.data.mediastore.MediaItem
@@ -46,10 +47,6 @@ import com.cleansnap.app.ui.theme.DeleteRed
 import com.cleansnap.app.ui.theme.KeepGreen
 import com.cleansnap.app.util.FormatUtils
 
-/**
- * Android System Trash Bin (MediaStore IS_TRASHED = 1).
- * Items remain recoverable for 30 days via Android's native Trash API.
- */
 @Composable
 fun TrashBinScreen(
     trashedItems: List<MediaItem>,
@@ -64,29 +61,35 @@ fun TrashBinScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         if (stagedCount > 0) {
             Surface(
-                color = DeleteRed.copy(alpha = 0.14f),
+                color = DeleteRed.copy(alpha = 0.12f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(12.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "$stagedCount staged from Quick Review",
-                        fontWeight = FontWeight.SemiBold,
-                        color = DeleteRed
+                        text = "$stagedCount queued from Review",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = DeleteRed,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Button(
                         onClick = onCommitStagedToSystemTrash,
-                        colors = ButtonDefaults.buttonColors(containerColor = DeleteRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = DeleteRed),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.height(32.dp)
                     ) {
-                        Text("Move to System Trash")
+                        Text("Move", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }
@@ -96,7 +99,8 @@ fun TrashBinScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -104,12 +108,13 @@ fun TrashBinScreen(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(64.dp)
+                        modifier = Modifier.size(60.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text("System Trash is Empty", style = MaterialTheme.typography.headlineSmall)
+                    Text("Trash is Empty", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Deleted photos & videos stay here for 30 days before auto-removal.",
+                        text = "Deleted items stay here for 30 days before permanent removal.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -125,43 +130,58 @@ fun TrashBinScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = { onRestoreItems(activeTargets) },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(19.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
                 ) {
-                    Icon(Icons.Rounded.RestoreFromTrash, contentDescription = null, tint = KeepGreen)
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Rounded.RestoreFromTrash, contentDescription = null, tint = KeepGreen, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        if (selectedTrashIds.isEmpty()) "Restore All" else "Restore (${selectedTrashIds.size})"
+                        text = if (selectedTrashIds.isEmpty()) "Restore All" else "Restore (${selectedTrashIds.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Button(
                     onClick = { onDeletePermanently(activeTargets) },
                     colors = ButtonDefaults.buttonColors(containerColor = DeleteRed),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(19.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
                 ) {
-                    Icon(Icons.Rounded.DeleteForever, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        if (selectedTrashIds.isEmpty()) "Empty (${FormatUtils.formatFileSize(totalTrashBytes)})"
-                        else "Delete (${selectedTrashIds.size})"
+                        text = if (selectedTrashIds.isEmpty()) "Empty (${FormatUtils.formatFileSize(totalTrashBytes)})"
+                        else "Delete (${selectedTrashIds.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 items(trashedItems, key = { it.id }) { item ->
                     val checked = item.id in selectedTrashIds
                     val daysLeft = FormatUtils.daysUntilExpiry(item.dateExpiresSeconds)
                     Card(
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
@@ -171,7 +191,7 @@ fun TrashBinScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(10.dp),
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
@@ -185,15 +205,20 @@ fun TrashBinScreen(
                                 contentDescription = item.displayName,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(52.dp)
+                                    .size(46.dp)
                                     .clip(RoundedCornerShape(8.dp))
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                                 Text(
-                                    text = "${FormatUtils.formatFileSize(item.sizeBytes)} • Auto-deletes in $daysLeft days",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    item.displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${FormatUtils.formatFileSize(item.sizeBytes)} • $daysLeft days left",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }

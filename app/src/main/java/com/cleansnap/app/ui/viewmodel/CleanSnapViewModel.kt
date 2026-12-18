@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -36,6 +37,12 @@ data class FilterState(
     val sortOption: SortOption = SortOption.SIZE_DESC,
     val minSizeFilter: MinSizeFilter = MinSizeFilter.ALL,
     val mediaTypeFilter: MediaTypeFilter = MediaTypeFilter.ALL
+)
+
+data class ReviewActionRecord(
+    val mediaId: Long,
+    val displayName: String,
+    val wasTrashed: Boolean
 )
 
 data class ZipProgressState(
@@ -58,9 +65,9 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val aiCategorizer = app.aiCategorizer
     private val blurDetector = app.blurDetector
     private val similarDetector = app.similarPhotoDetector
-    private val themePrefs = app.themePreferences
+    private val prefs = app.themePreferences
 
-    val themeMode: StateFlow<ThemeMode> = themePrefs.themeMode
+    val themeMode: StateFlow<ThemeMode> = prefs.themeMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.SYSTEM)
 
     private val _allMedia = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -75,11 +82,9 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    // Filter & sort state shared across Grid & Quick Review
     private val _filterState = MutableStateFlow(FilterState())
     val filterState: StateFlow<FilterState> = _filterState.asStateFlow()
 
-    // Grid View state
     private val _gridColumns = MutableStateFlow(3)
     val gridColumns: StateFlow<Int> = _gridColumns.asStateFlow()
 
@@ -89,14 +94,21 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedIds = MutableStateFlow<Set<Long>>(emptySet())
     val selectedIds: StateFlow<Set<Long>> = _selectedIds.asStateFlow()
 
-    // Quick Review staging queue (batch-committed to Android System Trash in 1 system dialog)
     private val _stagedForTrashIds = MutableStateFlow<Set<Long>>(emptySet())
     val stagedForTrashIds: StateFlow<Set<Long>> = _stagedForTrashIds.asStateFlow()
 
     private val _keptInSessionIds = MutableStateFlow<Set<Long>>(emptySet())
-    private val _reviewHistory = ArrayDeque<Pair<Long, Boolean>>() // mediaId to wasTrashed
+    private val _reviewHistory = ArrayDeque<ReviewActionRecord>()
 
-    // AI Categorization cache observed from Room DB
+    private val _lastReviewAction = MutableStateFlow<ReviewActionRecord?>(null)
+    val lastReviewAction: StateFlow<ReviewActionRecord?> = _lastReviewAction.asStateFlow()
+
+    private val _reviewUndoCount = MutableStateFlow(0)
+    val reviewUndoCount: StateFlow<Int> = _reviewUndoCount.asStateFlow()
+
+    // Anchor ID so Quick Review starts directly from any photo tapped in the Grid
+    private val _reviewStartAnchorId = MutableStateFlow<Long?>(null)
+
     val categorizedMap: StateFlow<Map<Long, SmartCategory>> = categoryDao.observeAll()
         .combine(_allMedia) { entities, _ ->
             entities.mapNotNull { entity ->
@@ -108,14 +120,15 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val _aiScanProgress = MutableStateFlow(AiScanProgress(0, 0, false))
     val aiScanProgress: StateFlow<AiScanProgress> = _aiScanProgress.asStateFlow()
 
-    // Track which scope (folder or custom selection) was last categorized on-demand
     private val _lastCategorizedScopeIds = MutableStateFlow<Set<Long>>(emptySet())
     val lastCategorizedScopeIds: StateFlow<Set<Long>> = _lastCategorizedScopeIds.asStateFlow()
 
     private val _lastCategorizedScopeLabel = MutableStateFlow<String?>(null)
     val lastCategorizedScopeLabel: StateFlow<String?> = _lastCategorizedScopeLabel.asStateFlow()
 
-    // Optional on-demand Blur & Similar detection results
+    private val _lastCategorizedBucketId = MutableStateFlow<Long?>(null)
+    val lastCategorizedBucketId: StateFlow<Long?> = _lastCategorizedBucketId.asStateFlow()
+
     private val _blurResults = MutableStateFlow<List<BlurResult>>(emptyList())
     val blurResults: StateFlow<List<BlurResult>> = _blurResults.asStateFlow()
 
@@ -131,9 +144,16 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val _events = MutableSharedFlow<UiEvent>()
     val events = _events.asSharedFlow()
 
-    /**
-     * Filtered & sorted media list used by Grid View and Quick Review.
-     */
+    init {
+        viewModelScope.launch {
+            _gridColumns.value = prefs.gridColumns.first()
+            val savedScope = prefs.savedAiScope.first()
+            _lastCategorizedScopeLabel.value = savedScope.label
+            _lastCategorizedBucketId.value = savedScope.bucketId
+            _lastCategorizedScopeIds.value = savedScope.mediaIds
+        }
+    }
+
     val filteredMedia: StateFlow<List<MediaItem>> = combine(
         _allMedia,
         _filterState,
@@ -164,14 +184,33 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
-     * Items remaining in Quick Review (excludes items already kept or staged in this session).
+     * Ordered Quick Review queue. If the user tapped a specific photo in Grid,
+     * the queue starts at that photo and wraps smoothly through the remaining items.
      */
     val quickReviewQueue: StateFlow<List<MediaItem>> = combine(
         filteredMedia,
-        _keptInSessionIds
-    ) { items, kept ->
-        items.filter { it.id !in kept }
+        _keptInSessionIds,
+        _reviewStartAnchorId
+    ) { items, kept, anchorId ->
+        val ordered = if (anchorId != null) {
+            val anchorIdx = items.indexOfFirst { it.id == anchorId }
+            if (anchorIdx > 0) {
+                items.subList(anchorIdx, items.size) + items.subList(0, anchorIdx)
+            } else {
+                items
+            }
+        } else {
+            items
+        }
+        ordered.filter { it.id !in kept }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val reviewTotalCount: StateFlow<Int> = combine(
+        filteredMedia,
+        _stagedForTrashIds
+    ) { items, staged ->
+        items.size + staged.size
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun refreshAllMedia() {
         viewModelScope.launch {
@@ -180,7 +219,7 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
             _allMedia.value = media
             _albums.value = repo.buildAlbums(media)
             _trashedMedia.value = repo.loadSystemTrashedMedia()
-            // Clean up any staged/selected IDs that no longer exist
+
             val existingIds = media.map { it.id }.toSet()
             _selectedIds.update { it.intersect(existingIds) }
             _stagedForTrashIds.update { it.intersect(existingIds) }
@@ -195,7 +234,7 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
                 ThemeMode.DARK -> ThemeMode.LIGHT
                 ThemeMode.LIGHT -> ThemeMode.SYSTEM
             }
-            themePrefs.setThemeMode(next)
+            prefs.setThemeMode(next)
         }
     }
 
@@ -207,8 +246,7 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
                 selectedCategory = null
             )
         }
-        _keptInSessionIds.value = emptySet()
-        _reviewHistory.clear()
+        resetReviewSession()
     }
 
     fun selectSmartCategoryScope(category: SmartCategory, scopeBucketId: Long? = null, scopeTitle: String? = null) {
@@ -219,8 +257,12 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
                 selectedCategory = category
             )
         }
-        _keptInSessionIds.value = emptySet()
-        _reviewHistory.clear()
+        resetReviewSession()
+    }
+
+    fun startQuickReviewFrom(mediaId: Long) {
+        _keptInSessionIds.update { it - mediaId }
+        _reviewStartAnchorId.value = mediaId
     }
 
     fun clearCategoryFilter() {
@@ -240,7 +282,9 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setGridColumns(columns: Int) {
-        _gridColumns.value = columns.coerceIn(2, 6)
+        val clamped = columns.coerceIn(2, 6)
+        _gridColumns.value = clamped
+        viewModelScope.launch { prefs.setGridColumns(clamped) }
     }
 
     fun toggleQuickTapMarkMode() {
@@ -259,36 +303,63 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun selectAllFiltered() {
+        _selectedIds.value = filteredMedia.value.map { it.id }.toSet()
+    }
+
     fun clearSelection() {
         _selectedIds.value = emptySet()
     }
 
-    // --- Quick Review Actions ---
+    // --- Quick Review Actions & Undo ---
+
+    private fun resetReviewSession() {
+        _keptInSessionIds.value = emptySet()
+        _reviewStartAnchorId.value = null
+        _reviewHistory.clear()
+        _lastReviewAction.value = null
+        _reviewUndoCount.value = 0
+    }
 
     fun markKeepInQuickReview(item: MediaItem) {
         _keptInSessionIds.update { it + item.id }
-        _reviewHistory.addLast(item.id to false)
+        val record = ReviewActionRecord(
+            mediaId = item.id,
+            displayName = item.displayName,
+            wasTrashed = false
+        )
+        _reviewHistory.addLast(record)
+        _lastReviewAction.value = record
+        _reviewUndoCount.value = _reviewHistory.size
     }
 
     fun stageDeleteInQuickReview(item: MediaItem) {
         _stagedForTrashIds.update { it + item.id }
-        _reviewHistory.addLast(item.id to true)
+        val record = ReviewActionRecord(
+            mediaId = item.id,
+            displayName = item.displayName,
+            wasTrashed = true
+        )
+        _reviewHistory.addLast(record)
+        _lastReviewAction.value = record
+        _reviewUndoCount.value = _reviewHistory.size
     }
 
     fun undoLastQuickReviewAction() {
         val last = _reviewHistory.removeLastOrNull() ?: return
-        val (id, wasTrashed) = last
-        if (wasTrashed) {
-            _stagedForTrashIds.update { it - id }
+        if (last.wasTrashed) {
+            _stagedForTrashIds.update { it - last.mediaId }
         } else {
-            _keptInSessionIds.update { it - id }
+            _keptInSessionIds.update { it - last.mediaId }
         }
+        // Bring the undone item straight back to the front of Quick Review
+        _reviewStartAnchorId.value = last.mediaId
+        _lastReviewAction.value = _reviewHistory.lastOrNull()
+        _reviewUndoCount.value = _reviewHistory.size
     }
 
-    fun canUndoQuickReview(): Boolean = _reviewHistory.isNotEmpty()
-
-    fun clearStagedTrash() {
-        _stagedForTrashIds.value = emptySet()
+    fun dismissUndoBanner() {
+        _lastReviewAction.value = null
     }
 
     // --- System Trash & Delete Actions (Android 11+ MediaStore) ---
@@ -351,15 +422,22 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
         if (succeeded) {
             _selectedIds.value = emptySet()
             _stagedForTrashIds.value = emptySet()
+            _lastReviewAction.value = null
+            _reviewHistory.clear()
+            _reviewUndoCount.value = 0
             refreshAllMedia()
         }
     }
 
-    // --- On-Demand AI Categorization (Folder OR Selected Batch) ---
+    // --- On-Demand AI Categorization ---
 
     fun runAiCategorizationForAlbum(album: MediaAlbum) {
         val items = _allMedia.value.filter { it.bucketId == album.bucketId && it.mediaType == MediaType.PHOTO }
-        runAiCategorizationOnItems(items, scopeLabel = "Folder: ${album.name}")
+        runAiCategorizationOnItems(
+            items = items,
+            scopeLabel = album.name,
+            bucketId = album.bucketId
+        )
     }
 
     fun runAiCategorizationForSelected() {
@@ -371,10 +449,14 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
-        runAiCategorizationOnItems(items, scopeLabel = "Selected Batch (${items.size} photos)")
+        runAiCategorizationOnItems(
+            items = items,
+            scopeLabel = "Selected Batch (${items.size} photos)",
+            bucketId = null
+        )
     }
 
-    private fun runAiCategorizationOnItems(items: List<MediaItem>, scopeLabel: String) {
+    private fun runAiCategorizationOnItems(items: List<MediaItem>, scopeLabel: String, bucketId: Long?) {
         if (_aiScanProgress.value.isRunning) return
         if (items.isEmpty()) {
             viewModelScope.launch {
@@ -383,16 +465,31 @@ class CleanSnapViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         viewModelScope.launch {
+            val idSet = items.map { it.id }.toSet()
             _lastCategorizedScopeLabel.value = scopeLabel
-            _lastCategorizedScopeIds.value = items.map { it.id }.toSet()
+            _lastCategorizedBucketId.value = bucketId
+            _lastCategorizedScopeIds.value = idSet
+            prefs.saveLastAiScope(label = scopeLabel, bucketId = bucketId, mediaIds = idSet)
+
             aiCategorizer.categorizeOnDemand(items) { progress ->
                 _aiScanProgress.value = progress
             }
-            _events.emit(UiEvent.ShowMessage("Categorization complete for $scopeLabel"))
+            _events.emit(UiEvent.ShowMessage("Saved AI categories for $scopeLabel"))
         }
     }
 
-    // --- Optional On-Demand Blur & Similar Scan ---
+    fun clearSavedAiCategories() {
+        viewModelScope.launch {
+            categoryDao.clearAll()
+            prefs.clearLastAiScope()
+            _lastCategorizedScopeLabel.value = null
+            _lastCategorizedBucketId.value = null
+            _lastCategorizedScopeIds.value = emptySet()
+            _events.emit(UiEvent.ShowMessage("Cleared saved categories"))
+        }
+    }
+
+    // --- Optional Blur & Similar Scan ---
 
     fun runBlurAndSimilarScanForAlbum(album: MediaAlbum) {
         if (_qualityScanProgress.value.isRunning) return

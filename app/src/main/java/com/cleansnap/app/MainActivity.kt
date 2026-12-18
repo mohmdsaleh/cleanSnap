@@ -6,18 +6,22 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
@@ -34,6 +38,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -43,11 +49,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,6 +74,7 @@ import com.cleansnap.app.ui.screens.TrashBinScreen
 import com.cleansnap.app.ui.theme.CleanSnapTheme
 import com.cleansnap.app.ui.viewmodel.CleanSnapViewModel
 import com.cleansnap.app.ui.viewmodel.UiEvent
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,7 +98,13 @@ private fun CleanSnapRoot(
     themeMode: ThemeMode
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
+    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Foldable detection: unfolded inner screens (e.g. Fold / Fold Ultra) are >= 600dp wide
+    val configuration = LocalConfiguration.current
+    val isExpandedScreen = configuration.screenWidthDp >= 600
 
     val requiredPermissions = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -119,7 +137,6 @@ private fun CleanSnapRoot(
         }
     }
 
-    // Handles Android 11+ MediaStore.createTrashRequest & createDeleteRequest system dialogs
     val intentSenderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
@@ -153,12 +170,15 @@ private fun CleanSnapRoot(
     val albums by vm.albums.collectAsStateWithLifecycle()
     val filteredMedia by vm.filteredMedia.collectAsStateWithLifecycle()
     val quickReviewQueue by vm.quickReviewQueue.collectAsStateWithLifecycle()
+    val reviewTotalCount by vm.reviewTotalCount.collectAsStateWithLifecycle()
     val trashedMedia by vm.trashedMedia.collectAsStateWithLifecycle()
     val filterState by vm.filterState.collectAsStateWithLifecycle()
     val gridColumns by vm.gridColumns.collectAsStateWithLifecycle()
     val quickTapMarkMode by vm.quickTapMarkMode.collectAsStateWithLifecycle()
     val selectedIds by vm.selectedIds.collectAsStateWithLifecycle()
     val stagedForTrashIds by vm.stagedForTrashIds.collectAsStateWithLifecycle()
+    val lastReviewAction by vm.lastReviewAction.collectAsStateWithLifecycle()
+    val reviewUndoCount by vm.reviewUndoCount.collectAsStateWithLifecycle()
     val categorizedMap by vm.categorizedMap.collectAsStateWithLifecycle()
     val aiScanProgress by vm.aiScanProgress.collectAsStateWithLifecycle()
     val qualityScanProgress by vm.qualityScanProgress.collectAsStateWithLifecycle()
@@ -169,21 +189,69 @@ private fun CleanSnapRoot(
     val zipProgress by vm.zipProgress.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableIntStateOf(0) }
+    val tabBackStack = remember { mutableStateListOf<Int>() }
+    var lastBackPressTime by remember { mutableLongStateOf(0L) }
+
+    fun navigateToTab(target: Int) {
+        if (target == currentTab) return
+        tabBackStack.remove(target)
+        tabBackStack.add(currentTab)
+        currentTab = target
+    }
+
+    fun handleBackPress() {
+        when {
+            currentTab == 2 && selectedIds.isNotEmpty() -> vm.clearSelection()
+            currentTab == 2 && quickTapMarkMode -> vm.toggleQuickTapMarkMode()
+            tabBackStack.isNotEmpty() -> currentTab = tabBackStack.removeAt(tabBackStack.lastIndex)
+            currentTab != 0 -> currentTab = 0
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressTime < 2000L) {
+                    activity?.finish()
+                } else {
+                    lastBackPressTime = now
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Press back again to exit CleanSnap")
+                    }
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = hasMediaPermission) {
+        handleBackPress()
+    }
 
     val screenTitle = when (currentTab) {
         0 -> "CleanSnap"
-        1 -> "Quick Review • ${filterState.selectedBucketTitle}"
+        1 -> "Review • ${filterState.selectedBucketTitle}"
         2 -> "Grid • ${filterState.selectedBucketTitle}"
         3 -> "Smart AI Split"
         else -> "System Trash (${trashedMedia.size})"
     }
+
+    val navItems = listOf(
+        Triple(0, "Home", Icons.Rounded.Folder),
+        Triple(1, "Review", Icons.Rounded.Swipe),
+        Triple(2, "Grid", Icons.Rounded.GridView),
+        Triple(3, "AI Split", Icons.Rounded.AutoAwesome),
+        Triple(4, "Trash", Icons.Rounded.DeleteOutline)
+    )
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(screenTitle, maxLines = 1) },
+                navigationIcon = {
+                    if (hasMediaPermission && currentTab != 0) {
+                        IconButton(onClick = { handleBackPress() }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                },
+                title = { Text(screenTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 actions = {
                     if (hasMediaPermission) {
                         IconButton(onClick = { vm.refreshAllMedia() }) {
@@ -204,143 +272,149 @@ private fun CleanSnapRoot(
             )
         },
         bottomBar = {
-            if (hasMediaPermission) {
+            // Compact / folded cover screen uses Bottom NavigationBar
+            if (hasMediaPermission && !isExpandedScreen) {
                 NavigationBar {
-                    NavigationBarItem(
-                        selected = currentTab == 0,
-                        onClick = { currentTab = 0 },
-                        icon = { Icon(Icons.Rounded.Folder, contentDescription = "Folders") },
-                        label = { Text("Home") }
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == 1,
-                        onClick = { currentTab = 1 },
-                        icon = { Icon(Icons.Rounded.Swipe, contentDescription = "Quick Review") },
-                        label = { Text("Review") }
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == 2,
-                        onClick = { currentTab = 2 },
-                        icon = { Icon(Icons.Rounded.GridView, contentDescription = "Grid") },
-                        label = { Text("Grid") }
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == 3,
-                        onClick = { currentTab = 3 },
-                        icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "Smart AI") },
-                        label = { Text("AI Split") }
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == 4,
-                        onClick = { currentTab = 4 },
-                        icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = "Trash") },
-                        label = { Text("Trash") }
-                    )
+                    navItems.forEach { (index, label, icon) ->
+                        NavigationBarItem(
+                            selected = currentTab == index,
+                            onClick = { navigateToTab(index) },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, maxLines = 1) }
+                        )
+                    }
                 }
             }
         }
     ) { innerPadding ->
-        Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
-            if (!hasMediaPermission) {
-                PermissionScreen(
-                    onRequestPermission = { permissionLauncher.launch(requiredPermissions) }
-                )
-            } else {
-                when (currentTab) {
-                    0 -> AlbumsHomeScreen(
-                        allMedia = allMedia,
-                        albums = albums,
-                        trashedCount = trashedMedia.size,
-                        onOpenAllInGrid = {
-                            vm.selectAlbumScope(null, "All Media")
-                            currentTab = 2
-                        },
-                        onOpenAllInQuickReview = {
-                            vm.selectAlbumScope(null, "All Media")
-                            currentTab = 1
-                        },
-                        onOpenHeavyFiles = {
-                            vm.selectAlbumScope(null, "Heavy Files")
-                            vm.setSortOption(SortOption.SIZE_DESC)
-                            currentTab = 2
-                        },
-                        onOpenAlbumInGrid = { album ->
-                            vm.selectAlbumScope(album.bucketId, album.name)
-                            currentTab = 2
-                        },
-                        onOpenSmartAi = { currentTab = 3 },
-                        onOpenTrash = { currentTab = 4 }
-                    )
+        Row(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+            // Unfolded / wide screen uses side NavigationRail for maximum gallery space
+            if (hasMediaPermission && isExpandedScreen) {
+                NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    navItems.forEach { (index, label, icon) ->
+                        NavigationRailItem(
+                            selected = currentTab == index,
+                            onClick = { navigateToTab(index) },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, maxLines = 1) }
+                        )
+                    }
+                }
+            }
 
-                    1 -> QuickReviewScreen(
-                        queue = quickReviewQueue,
-                        filterState = filterState,
-                        stagedCount = stagedForTrashIds.size,
-                        canUndo = vm.canUndoQuickReview(),
-                        onKeep = vm::markKeepInQuickReview,
-                        onDelete = vm::stageDeleteInQuickReview,
-                        onUndo = vm::undoLastQuickReviewAction,
-                        onCommitStagedToSystemTrash = vm::requestMoveStagedToSystemTrash,
-                        onSortChange = vm::setSortOption,
-                        onMinSizeChange = vm::setMinSizeFilter,
-                        onMediaTypeChange = vm::setMediaTypeFilter,
-                        onClearCategory = vm::clearCategoryFilter
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                if (!hasMediaPermission) {
+                    PermissionScreen(
+                        onRequestPermission = { permissionLauncher.launch(requiredPermissions) }
                     )
+                } else {
+                    when (currentTab) {
+                        0 -> AlbumsHomeScreen(
+                            allMedia = allMedia,
+                            albums = albums,
+                            trashedCount = trashedMedia.size,
+                            savedAiCount = categorizedMap.size,
+                            onOpenAllInGrid = {
+                                vm.selectAlbumScope(null, "All Media")
+                                navigateToTab(2)
+                            },
+                            onOpenAllInQuickReview = {
+                                vm.selectAlbumScope(null, "All Media")
+                                navigateToTab(1)
+                            },
+                            onOpenHeavyFiles = {
+                                vm.selectAlbumScope(null, "Heavy Files")
+                                vm.setSortOption(SortOption.SIZE_DESC)
+                                navigateToTab(2)
+                            },
+                            onOpenAlbumInGrid = { album ->
+                                vm.selectAlbumScope(album.bucketId, album.name)
+                                navigateToTab(2)
+                            },
+                            onOpenSmartAi = { navigateToTab(3) },
+                            onOpenTrash = { navigateToTab(4) }
+                        )
 
-                    2 -> GridGalleryScreen(
-                        items = filteredMedia,
-                        filterState = filterState,
-                        columns = gridColumns,
-                        isQuickTapMarkMode = quickTapMarkMode,
-                        selectedIds = selectedIds,
-                        onColumnsChange = vm::setGridColumns,
-                        onToggleQuickTapMarkMode = vm::toggleQuickTapMarkMode,
-                        onToggleSelect = vm::toggleSelection,
-                        onSetItemSelected = vm::setItemSelected,
-                        onClearSelection = vm::clearSelection,
-                        onTrashSelected = vm::requestMoveSelectedToSystemTrash,
-                        onAiCategorizeSelected = {
-                            vm.runAiCategorizationForSelected()
-                            currentTab = 3
-                        },
-                        onZipAndShareSelected = vm::zipAndShareSelected,
-                        onOpenInQuickReview = { currentTab = 1 },
-                        onSortChange = vm::setSortOption,
-                        onMinSizeChange = vm::setMinSizeFilter,
-                        onMediaTypeChange = vm::setMediaTypeFilter,
-                        onClearCategory = vm::clearCategoryFilter
-                    )
+                        1 -> QuickReviewScreen(
+                            queue = quickReviewQueue,
+                            totalCount = reviewTotalCount,
+                            filterState = filterState,
+                            categorizedMap = categorizedMap,
+                            stagedCount = stagedForTrashIds.size,
+                            undoCount = reviewUndoCount,
+                            lastAction = lastReviewAction,
+                            onKeep = vm::markKeepInQuickReview,
+                            onDelete = vm::stageDeleteInQuickReview,
+                            onUndo = vm::undoLastQuickReviewAction,
+                            onShareCurrent = { item -> vm.zipAndShareItems(listOf(item)) },
+                            onCommitStagedToSystemTrash = vm::requestMoveStagedToSystemTrash,
+                            onSortChange = vm::setSortOption,
+                            onMinSizeChange = vm::setMinSizeFilter,
+                            onMediaTypeChange = vm::setMediaTypeFilter,
+                            onClearCategory = vm::clearCategoryFilter
+                        )
 
-                    3 -> SmartCategoriesScreen(
-                        albums = albums,
-                        allMedia = allMedia,
-                        categorizedMap = categorizedMap,
-                        lastScopeIds = lastScopeIds,
-                        lastScopeLabel = lastScopeLabel,
-                        aiProgress = aiScanProgress,
-                        qualityProgress = qualityScanProgress,
-                        blurResults = blurResults,
-                        similarGroups = similarGroups,
-                        onStartAiCategorization = vm::runAiCategorizationForAlbum,
-                        onStartBlurAndSimilarScan = vm::runBlurAndSimilarScanForAlbum,
-                        onOpenCategoryInGrid = { category ->
-                            vm.selectSmartCategoryScope(category)
-                            currentTab = 2
-                        },
-                        onOpenCategoryInQuickReview = { category ->
-                            vm.selectSmartCategoryScope(category)
-                            currentTab = 1
-                        },
-                        onTrashItems = vm::requestMoveItemsToSystemTrash
-                    )
+                        2 -> GridGalleryScreen(
+                            items = filteredMedia,
+                            filterState = filterState,
+                            columns = if (isExpandedScreen) (gridColumns + 1).coerceIn(3, 8) else gridColumns,
+                            isQuickTapMarkMode = quickTapMarkMode,
+                            selectedIds = selectedIds,
+                            onColumnsChange = vm::setGridColumns,
+                            onToggleQuickTapMarkMode = vm::toggleQuickTapMarkMode,
+                            onToggleSelect = vm::toggleSelection,
+                            onSetItemSelected = vm::setItemSelected,
+                            onSelectAll = vm::selectAllFiltered,
+                            onClearSelection = vm::clearSelection,
+                            onTrashSelected = vm::requestMoveSelectedToSystemTrash,
+                            onAiCategorizeSelected = {
+                                vm.runAiCategorizationForSelected()
+                                navigateToTab(3)
+                            },
+                            onZipAndShareSelected = vm::zipAndShareSelected,
+                            onOpenItemInQuickReview = { mediaId ->
+                                vm.startQuickReviewFrom(mediaId)
+                                navigateToTab(1)
+                            },
+                            onSortChange = vm::setSortOption,
+                            onMinSizeChange = vm::setMinSizeFilter,
+                            onMediaTypeChange = vm::setMediaTypeFilter,
+                            onClearCategory = vm::clearCategoryFilter
+                        )
 
-                    4 -> TrashBinScreen(
-                        trashedItems = trashedMedia,
-                        stagedCount = stagedForTrashIds.size,
-                        onCommitStagedToSystemTrash = vm::requestMoveStagedToSystemTrash,
-                        onRestoreItems = vm::requestRestoreFromSystemTrash,
-                        onDeletePermanently = vm::requestPermanentDeleteFromTrash
-                    )
+                        3 -> SmartCategoriesScreen(
+                            albums = albums,
+                            allMedia = allMedia,
+                            categorizedMap = categorizedMap,
+                            lastScopeIds = lastScopeIds,
+                            lastScopeLabel = lastScopeLabel,
+                            aiProgress = aiScanProgress,
+                            qualityProgress = qualityScanProgress,
+                            blurResults = blurResults,
+                            similarGroups = similarGroups,
+                            onStartAiCategorization = vm::runAiCategorizationForAlbum,
+                            onClearSavedCategories = vm::clearSavedAiCategories,
+                            onStartBlurAndSimilarScan = vm::runBlurAndSimilarScanForAlbum,
+                            onOpenCategoryInGrid = { category ->
+                                vm.selectSmartCategoryScope(category)
+                                navigateToTab(2)
+                            },
+                            onOpenCategoryInQuickReview = { category ->
+                                vm.selectSmartCategoryScope(category)
+                                navigateToTab(1)
+                            },
+                            onTrashItems = vm::requestMoveItemsToSystemTrash
+                        )
+
+                        4 -> TrashBinScreen(
+                            trashedItems = trashedMedia,
+                            stagedCount = stagedForTrashIds.size,
+                            onCommitStagedToSystemTrash = vm::requestMoveStagedToSystemTrash,
+                            onRestoreItems = vm::requestRestoreFromSystemTrash,
+                            onDeletePermanently = vm::requestPermanentDeleteFromTrash
+                        )
+                    }
                 }
             }
         }

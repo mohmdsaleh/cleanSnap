@@ -14,25 +14,31 @@ import com.cleansnap.app.data.local.ThemeMode
 
 private val DarkColors = darkColorScheme(
     primary = PrimaryBlueDark,
-    onPrimary = Color(0xFF0B1120),
+    onPrimary = Color(0xFF0E1117),
+    primaryContainer = DarkPrimaryContainer,
+    onPrimaryContainer = Color(0xFFDBE4FF),
     secondary = SecondaryTealDark,
     background = DarkBackground,
     surface = DarkSurface,
     surfaceVariant = DarkSurfaceVariant,
-    onBackground = Color(0xFFF1F5F9),
-    onSurface = Color(0xFFF1F5F9),
-    error = Color(0xFFF87171)
+    onBackground = Color(0xFFE6EDF3),
+    onSurface = Color(0xFFE6EDF3),
+    onSurfaceVariant = Color(0xFF9198A1),
+    error = Color(0xFFFF7B72)
 )
 
 private val LightColors = lightColorScheme(
     primary = PrimaryBlue,
     onPrimary = Color.White,
+    primaryContainer = LightPrimaryContainer,
+    onPrimaryContainer = Color(0xFF1C2D66),
     secondary = SecondaryTeal,
     background = LightBackground,
     surface = LightSurface,
     surfaceVariant = LightSurfaceVariant,
-    onBackground = Color(0xFF0F172A),
-    onSurface = Color(0xFF0F172A),
+    onBackground = Color(0xFF181C24),
+    onSurface = Color(0xFF181C24),
+    onSurfaceVariant = Color(0xFF5D6676),
     error = DeleteRed
 )
 

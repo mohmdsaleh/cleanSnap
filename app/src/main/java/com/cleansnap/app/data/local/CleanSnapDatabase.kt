@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [MediaCategoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class CleanSnapDatabase : RoomDatabase() {
