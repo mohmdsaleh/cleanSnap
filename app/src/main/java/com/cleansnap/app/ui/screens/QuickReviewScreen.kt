@@ -242,9 +242,7 @@ fun QuickReviewScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-text = "${currentItem.bucketName}\n${FormatUtils.formatDate(currentItem.dateAddedSeconds)}",
-
-${FormatUtils.formatDate(currentItem.dateAddedSeconds)}",
+                                    text = "${currentItem.bucketName}\n${FormatUtils.formatDate(currentItem.dateAddedSeconds)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
